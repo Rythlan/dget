@@ -134,31 +134,48 @@ func (p *progressUI) build(done int64, speed float64) string {
 		fill := strings.Repeat("█", filled)
 		empty := strings.Repeat("░", width-filled)
 		if p.color {
-			b.WriteString(" " + colorGreen + fill + colorDim + empty + colorReset)
+			b.WriteString(" " + colorGreen)
+			b.WriteString(fill)
+			b.WriteString(colorDim)
+			b.WriteString(empty)
+			b.WriteString(colorReset)
 		} else {
-			b.WriteString(" " + fill + empty)
+			b.WriteString(" ")
+			b.WriteString(fill)
+			b.WriteString(empty)
 		}
 		pct := fmt.Sprintf("%5.1f%%", frac*100)
 		if p.color {
 			pct = colorBold + pct + colorReset
 		}
-		b.WriteString(" " + pct)
-		b.WriteString(" " + humanBytes(float64(done)) + "/" + humanBytes(float64(p.total)))
+		b.WriteString(" ")
+		b.WriteString(pct)
+		b.WriteString(" ")
+		b.WriteString(humanBytes(float64(done)))
+		b.WriteString("/")
+		b.WriteString(humanBytes(float64(p.total)))
 		if speed > 0 && done < p.total {
 			eta := time.Duration(float64(p.total-done)/speed) * time.Second
-			b.WriteString(" eta " + humanDuration(eta))
+			b.WriteString(" eta ")
+			b.WriteString(humanDuration(eta))
 		}
 	} else {
-		b.WriteString(" " + humanBytes(float64(done)))
+		b.WriteString(" ")
+		b.WriteString(humanBytes(float64(done)))
 	}
 
 	if speed > 0 {
-		b.WriteString(" " + humanBytes(speed) + "/s")
+		b.WriteString(" ")
+		b.WriteString(humanBytes(speed))
+		b.WriteString("/s")
 	}
 	if p.active != nil {
 		if a := p.active.Load(); a > 0 {
 			if p.color {
-				b.WriteString(" " + colorDim + fmt.Sprintf("x%d", a) + colorReset)
+				b.WriteString(" ")
+				b.WriteString(colorDim)
+				b.WriteString(fmt.Sprintf("x%d", a))
+				b.WriteString(colorReset)
 			} else {
 				b.WriteString(fmt.Sprintf(" x%d", a))
 			}
