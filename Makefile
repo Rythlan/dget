@@ -1,0 +1,31 @@
+BIN     := dget
+PREFIX  ?= /usr/local
+
+.PHONY: all build test race vet fmt clean install uninstall
+
+all: build
+
+build:
+	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o $(BIN) ./cmd/dget
+
+test:
+	go test -count=1 ./...
+
+race:
+	go test -count=1 -race ./...
+
+vet:
+	go vet ./...
+
+fmt:
+	gofmt -w .
+
+clean:
+	rm -f $(BIN)
+
+install: build
+	install -d $(DESTDIR)$(PREFIX)/bin
+	install -m 755 $(BIN) $(DESTDIR)$(PREFIX)/bin/$(BIN)
+
+uninstall:
+	rm -f $(DESTDIR)$(PREFIX)/bin/$(BIN)

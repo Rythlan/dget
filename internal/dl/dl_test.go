@@ -1,0 +1,439 @@
+package dl
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"math/rand"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+func testConfig() *Config {
+	return &Config{
+		Conns:         4,
+		MinChunk:      1 << 20,
+		Resume:        true,
+		Retries:       3,
+		HeaderTimeout: 10 * time.Second,
+		Stall:         10 * time.Second,
+		Quiet:         true,
+	}
+}
+
+// testData returns deterministic pseudo-random bytes.
+func testData(n int) []byte {
+	b := make([]byte, n)
+	rng := rand.New(rand.NewSource(42))
+	rng.Read(b)
+	return b
+}
+
+func sha256hex(b []byte) string {
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
+}
+
+// noProxyEnv keeps httptest traffic direct even if the machine has proxies.
+func noProxyEnv(t *testing.T) {
+	for _, k := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"} {
+		t.Setenv(k, "")
+	}
+}
+
+func contentServer(t *testing.T, data []byte, etag string) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if etag != "" {
+			w.Header().Set("ETag", etag)
+		}
+		http.ServeContent(w, r, "file", time.Time{}, bytes.NewReader(data))
+	}))
+}
+
+func runDownload(t *testing.T, cfg *Config, url string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if err := Download(ctx, cfg, url); err != nil {
+		t.Fatalf("Download: %v", err)
+	}
+}
+
+func TestSegmentedDownload(t *testing.T) {
+	noProxyEnv(t)
+	data := testData(10 << 20)
+	srv := contentServer(t, data, `"etag-seg"`)
+	defer srv.Close()
+
+	t.Chdir(t.TempDir())
+	cfg := testConfig()
+	cfg.SHA256 = sha256hex(data) // exercise the verify path too
+	runDownload(t, cfg, srv.URL+"/files/model.gguf")
+
+	got, err := os.ReadFile("model.gguf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, data) {
+		t.Fatalf("content mismatch: got %d bytes, sha %s, want %s", len(got), sha256hex(got), sha256hex(data))
+	}
+	// Part file and state must be cleaned up after success.
+	if _, err := os.Stat("model.gguf.part"); !os.IsNotExist(err) {
+		t.Errorf(".part file should be gone")
+	}
+	if _, err := os.Stat("model.gguf.part.json"); !os.IsNotExist(err) {
+		t.Errorf("state file should be gone")
+	}
+}
+
+func TestOutDir(t *testing.T) {
+	noProxyEnv(t)
+	data := testData(1 << 20)
+	srv := contentServer(t, data, `"etag-outdir"`)
+	defer srv.Close()
+
+	t.Chdir(t.TempDir())
+	cfg := testConfig()
+	cfg.OutDir = filepath.Join("a", "b") // nested dirs must be created
+	runDownload(t, cfg, srv.URL+"/files/model.gguf")
+
+	if _, err := os.Stat(filepath.Join("a", "b", "model.gguf")); err != nil {
+		t.Fatalf("file not in OutDir: %v", err)
+	}
+
+	// -o is a name inside OutDir
+	cfg2 := testConfig()
+	cfg2.OutDir = "c"
+	cfg2.Output = "custom.bin"
+	runDownload(t, cfg2, srv.URL+"/files/other.bin")
+	got, err := os.ReadFile(filepath.Join("c", "custom.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, data) {
+		t.Fatal("content mismatch in OutDir+Output")
+	}
+}
+
+func TestResumePartial(t *testing.T) {
+	noProxyEnv(t)
+	data := testData(10 << 20)
+	srv := contentServer(t, data, `"etag-resume"`)
+	defer srv.Close()
+
+	t.Chdir(t.TempDir())
+
+	size := int64(len(data))
+	chunk := planChunk(size, testConfig())
+	segs := planSegments(size, chunk)
+	if len(segs) < 2 {
+		t.Fatalf("expected multiple segments, got %d", len(segs))
+	}
+
+	// Simulate a crash: first segment complete, second half done.
+	half := (segs[1].End - segs[1].Start + 1) / 2
+	partPath := "big.bin.part"
+	f, err := os.Create(partPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(size); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteAt(data[:segs[0].End+1], segs[0].Start); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteAt(data[segs[1].Start:segs[1].Start+half], segs[1].Start); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	st := fileState{
+		Version: stateVersion,
+		URL:     srv.URL + "/big.bin",
+		ETag:    `"etag-resume"`,
+		Size:    size,
+		Chunk:   chunk,
+	}
+	for i, s := range segs {
+		sj := segJSON{Start: s.Start, End: s.End}
+		switch i {
+		case 0:
+			sj.Done = true
+			sj.Written = s.End - s.Start + 1
+		case 1:
+			sj.Written = half
+		}
+		st.Segs = append(st.Segs, sj)
+	}
+	b, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(partPath+".json", b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := testConfig()
+	cfg.Output = "big.bin"
+	runDownload(t, cfg, srv.URL+"/big.bin")
+
+	got, err := os.ReadFile("big.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, data) {
+		t.Fatal("resumed download content mismatch")
+	}
+}
+
+func TestStaleStateRestartsFresh(t *testing.T) {
+	noProxyEnv(t)
+	data := testData(2 << 20)
+	srv := contentServer(t, data, `"new-etag"`)
+	defer srv.Close()
+
+	t.Chdir(t.TempDir())
+
+	// Old state from a different version of the file (wrong etag, wrong bytes).
+	size := int64(len(data))
+	partPath := "f.bin.part"
+	f, err := os.Create(partPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Truncate(size)
+	f.WriteAt(bytes.Repeat([]byte{0xFF}, int(size)), 0)
+	f.Close()
+
+	st := fileState{
+		Version: stateVersion,
+		URL:     srv.URL + "/f.bin",
+		ETag:    `"old-etag"`,
+		Size:    size,
+		Chunk:   1 << 20,
+		Segs:    []segJSON{{Start: 0, End: size - 1, Written: size, Done: true}},
+	}
+	b, _ := json.Marshal(st)
+	os.WriteFile(partPath+".json", b, 0o644)
+
+	cfg := testConfig()
+	cfg.Output = "f.bin"
+	runDownload(t, cfg, srv.URL+"/f.bin")
+
+	got, err := os.ReadFile("f.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, data) {
+		t.Fatal("stale state was not discarded correctly")
+	}
+}
+
+func TestChecksumMismatch(t *testing.T) {
+	noProxyEnv(t)
+	data := testData(1 << 20)
+	srv := contentServer(t, data, "")
+	defer srv.Close()
+
+	t.Chdir(t.TempDir())
+	cfg := testConfig()
+	cfg.SHA256 = strings.Repeat("de", 32) // valid hex, wrong digest
+	cfg.Output = "x.bin"
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	err := Download(ctx, cfg, srv.URL+"/x.bin")
+	if err == nil || !strings.Contains(err.Error(), "mismatch") {
+		t.Fatalf("expected sha256 mismatch error, got %v", err)
+	}
+	if _, err := os.Stat("x.bin"); !os.IsNotExist(err) {
+		t.Error("final file must not exist after checksum failure")
+	}
+	if _, err := os.Stat("x.bin.part"); !os.IsNotExist(err) {
+		t.Error(".part file must be removed after checksum failure")
+	}
+}
+
+func TestNoRangeSupport(t *testing.T) {
+	noProxyEnv(t)
+	data := testData(3 << 20)
+	// Server that ignores Range and always returns the full body with a
+	// known Content-Length but no Accept-Ranges.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		w.WriteHeader(http.StatusOK)
+		w.Write(data)
+	}))
+	defer srv.Close()
+
+	t.Chdir(t.TempDir())
+	cfg := testConfig()
+	runDownload(t, cfg, srv.URL+"/plain.iso")
+
+	got, err := os.ReadFile("plain.iso")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, data) {
+		t.Fatal("single-stream download content mismatch")
+	}
+}
+
+func TestParseSize(t *testing.T) {
+	ok := map[string]int64{
+		"":     0,
+		"100":  100,
+		"1K":   1024,
+		"1k":   1024,
+		"512K": 512 * 1024,
+		"1M":   1 << 20,
+		"2MB":  2 << 20,
+		"1GiB": 1 << 30,
+		"4MiB": 4 << 20,
+		"1G":   1 << 30,
+		"3T":   3 << 40,
+		" 8M ": 8 << 20,
+	}
+	for in, want := range ok {
+		got, err := ParseSize(in)
+		if err != nil || got != want {
+			t.Errorf("ParseSize(%q) = %d, %v; want %d", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"abc", "-1", "1X", "1.5M", "M"} {
+		if _, err := ParseSize(bad); err == nil {
+			t.Errorf("ParseSize(%q) should fail", bad)
+		}
+	}
+}
+
+func TestResolveName(t *testing.T) {
+	cases := []struct{ output, cd, raw, want string }{
+		{"", "", "https://example.com/a/b/file.iso?token=x", "file.iso"},
+		{"out.bin", "cd.bin", "https://example.com/f", "out.bin"},
+		{"", "CD name.tar.gz", "https://example.com/f", "CD name.tar.gz"},
+		{"", "", "https://example.com/", "download"},
+		{"", "", "https://example.com", "download"},
+		{"", "", "https://example.com/dir%2Ffile%20name.bin", "file name.bin"},
+	}
+	for _, c := range cases {
+		got, err := resolveName(c.output, c.cd, c.raw)
+		if err != nil {
+			t.Errorf("resolveName(%q): %v", c.raw, err)
+			continue
+		}
+		if got != c.want {
+			t.Errorf("resolveName(%q, %q) = %q, want %q", c.output, c.cd, got, c.want)
+		}
+	}
+}
+
+func TestParseRangeTotal(t *testing.T) {
+	cases := map[string]int64{
+		"bytes 0-0/12345": 12345,
+		"bytes */0":       0,
+		"bytes 0-0/*":     -1,
+		"":                -1,
+		"garbage":         -1,
+	}
+	for in, want := range cases {
+		if got := parseRangeTotal(in); got != want {
+			t.Errorf("parseRangeTotal(%q) = %d, want %d", in, got, want)
+		}
+	}
+}
+
+func TestDispositionFilename(t *testing.T) {
+	cases := map[string]string{
+		`attachment; filename="x.tar.gz"`:                  "x.tar.gz",
+		`attachment; filename=y.zip`:                       "y.zip",
+		`attachment; filename*=UTF-8''caf%C3%A9.bin`:       "café.bin",
+		`attachment; filename="a"; filename*=UTF-8''b%20c`: "b c",
+		"":                        "",
+		`form-data; name="field"`: "",
+	}
+	for in, want := range cases {
+		if got := dispositionFilename(in); got != want {
+			t.Errorf("dispositionFilename(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestPlanSegments(t *testing.T) {
+	segs := planSegments(10, 4)
+	want := [][2]int64{{0, 3}, {4, 7}, {8, 9}}
+	if len(segs) != len(want) {
+		t.Fatalf("got %d segments, want %d", len(segs), len(want))
+	}
+	for i, s := range segs {
+		if s.Start != want[i][0] || s.End != want[i][1] {
+			t.Errorf("segment %d = [%d,%d], want [%d,%d]", i, s.Start, s.End, want[i][0], want[i][1])
+		}
+	}
+}
+
+func TestPlanChunkAuto(t *testing.T) {
+	cfg := testConfig()
+	cfg.Auto = true
+	// 64 MiB spread over all MaxConnections potential connections, above
+	// the 1 MiB floor.
+	if got, want := planChunk(64<<20, cfg), int64(4<<20); got != want {
+		t.Errorf("planChunk(64MiB, auto) = %d, want %d", got, want)
+	}
+	// The minimum-chunk floor still applies for small files.
+	if got, want := planChunk(2<<20, cfg), int64(1<<20); got != want {
+		t.Errorf("planChunk(2MiB, auto) = %d, want %d", got, want)
+	}
+}
+
+func TestAutoDownload(t *testing.T) {
+	noProxyEnv(t)
+	data := testData(6 << 20)
+	srv := contentServer(t, data, `"etag-auto"`)
+	defer srv.Close()
+
+	t.Chdir(t.TempDir())
+	cfg := testConfig()
+	cfg.Auto = true
+	cfg.SHA256 = sha256hex(data)
+	runDownload(t, cfg, srv.URL+"/auto.bin")
+
+	got, err := os.ReadFile("auto.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, data) {
+		t.Fatal("auto-mode download content mismatch")
+	}
+	if _, err := os.Stat("auto.bin.part"); !os.IsNotExist(err) {
+		t.Error(".part file should be gone")
+	}
+}
+
+func TestExistingFileGuard(t *testing.T) {
+	noProxyEnv(t)
+	data := testData(1024)
+	srv := contentServer(t, data, "")
+	defer srv.Close()
+
+	t.Chdir(t.TempDir())
+	os.WriteFile("exists.bin", []byte("precious"), 0o644)
+
+	cfg := testConfig()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	err := Download(ctx, cfg, srv.URL+"/exists.bin")
+	if err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("expected already-exists error, got %v", err)
+	}
+}
