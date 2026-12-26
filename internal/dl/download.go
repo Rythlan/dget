@@ -748,12 +748,42 @@ func parseContentRange(v string) (start, end int64, ok bool) {
 	return s, e, true
 }
 
-// no range support? one plain GET into the .part file. no resume.
+// no range support? one plain GET per attempt. retries restart from
+// byte 0 — there is nothing to resume from.
 func downloadStream(ctx context.Context, cfg *Config, client *http.Client, rawURL, name, partPath string, pr *probeResult) error {
 	if pr.size > 0 && !cfg.Quiet {
-		cfg.infof("server does not support range requests — using a single connection")
+		cfg.infof("server does not support range requests — using a single connection (no resume)")
 	}
+	start := time.Now()
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := streamOnce(ctx, cfg, client, rawURL, name, partPath, pr, start)
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return err
+		}
+		var fe errFatal
+		if errors.As(err, &fe) {
+			return err
+		}
+		if attempt >= cfg.Retries {
+			return fmt.Errorf("%w (after %d retries)", err, cfg.Retries)
+		}
+		d := backoff(attempt)
+		cfg.infof("retrying in %s (%v)", humanDuration(d), err)
+		select {
+		case <-time.After(d):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
 
+func streamOnce(ctx context.Context, cfg *Config, client *http.Client, rawURL, name, partPath string, pr *probeResult, start time.Time) error {
 	actx, cancelReq := context.WithCancel(ctx)
 	defer cancelReq()
 	req, err := http.NewRequestWithContext(actx, http.MethodGet, rawURL, nil)
@@ -769,13 +799,20 @@ func downloadStream(ctx context.Context, cfg *Config, client *http.Client, rawUR
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
-	}
-	if resp.StatusCode >= 400 {
-		resp.Body.Close()
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err // retryable
 	}
 	defer resp.Body.Close()
+	switch {
+	case resp.StatusCode >= 500 ||
+		resp.StatusCode == http.StatusTooManyRequests ||
+		resp.StatusCode == http.StatusRequestTimeout:
+		return fmt.Errorf("HTTP %d", resp.StatusCode) // retryable
+	case resp.StatusCode >= 400:
+		return fatal(fmt.Errorf("HTTP %d", resp.StatusCode))
+	}
 
 	f, err := os.OpenFile(partPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
@@ -795,7 +832,6 @@ func downloadStream(ctx context.Context, cfg *Config, client *http.Client, rawUR
 	go func() { p.run(runCtx); close(pDone) }()
 	go wd.run(runCtx)
 
-	start := time.Now()
 	cw := &countWriter{ctx: actx, f: f, total: &doneTotal, wd: wd, lim: lim}
 	bp := bufPool.Get().(*[]byte)
 	_, copyErr := io.CopyBuffer(cw, resp.Body, *bp)
@@ -827,7 +863,7 @@ func downloadStream(ctx context.Context, cfg *Config, client *http.Client, rawUR
 		if err := verifySHA256(partPath, cfg.SHA256); err != nil {
 			f.Close()
 			os.Remove(partPath)
-			return err
+			return fatal(err) // the bytes are wrong; retrying won't help
 		}
 		shaOK = true
 	}
