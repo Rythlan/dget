@@ -19,6 +19,8 @@ dget --limit 5M URL                # be nice to your neighbors
 dget --sha256 <hex> URL            # verify at the end
 dget -o out.bin URL                # name it yourself
 dget -d ~/dl URL                   # save into a folder
+dget --probe URL                   # size, ranges, name — no download
+dget -q URL                        # quiet: no progress, no warnings
 dget url1 url2                     # one after another, not parallel
 ```
 

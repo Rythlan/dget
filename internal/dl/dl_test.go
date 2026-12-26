@@ -708,3 +708,21 @@ func TestSpaceCheck(t *testing.T) {
 		})
 	}
 }
+
+func TestProbe(t *testing.T) {
+	noProxyEnv(t)
+	srv := contentServer(t, testData(1024), `"etag-probe"`)
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := Probe(ctx, testConfig(), srv.URL+"/f.bin"); err != nil {
+		t.Fatal(err)
+	}
+
+	srv404 := httptest.NewServer(http.NotFoundHandler())
+	defer srv404.Close()
+	if err := Probe(ctx, testConfig(), srv404.URL+"/nope"); err == nil {
+		t.Fatal("expected error for 404")
+	}
+}

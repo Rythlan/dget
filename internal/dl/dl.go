@@ -32,6 +32,7 @@ type Config struct {
 	Quiet         bool          // minimal output
 	Color         bool          // colors on
 	Auto          bool          // ramp connections up while server keeps up
+	Probe         bool          // report url/size/ranges and exit, download nothing
 }
 
 // info line to stderr. silent when quiet.

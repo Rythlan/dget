@@ -34,6 +34,7 @@ flags:
       --fresh               ignore previous progress and start over
       --force               overwrite an existing output file
       --auto                ramp connections up while the server keeps up
+      --probe               check a url without downloading: size, ranges, name
       --sha256 HEX          verify SHA-256 checksum after download
       --limit SIZE          cap download speed, e.g. 5M (default: unlimited)
       --retries N           retries per chunk on failure (default 5)
@@ -98,6 +99,7 @@ func parseArgs() (*dl.Config, []string, int) {
 	fs.BoolVar(&cfg.Fresh, "fresh", false, "discard previous progress")
 	fs.BoolVar(&cfg.Force, "force", false, "overwrite existing output file")
 	fs.BoolVar(&cfg.Auto, "auto", false, "ramp connections up while the server keeps up")
+	fs.BoolVar(&cfg.Probe, "probe", false, "report url/size/ranges and exit, download nothing")
 	fs.StringVar(&cfg.SHA256, "sha256", "", "verify SHA-256 after download")
 	fs.StringVar(&limitStr, "limit", "", "cap download speed (e.g. 5M)")
 	fs.IntVar(&cfg.Retries, "retries", 5, "retries per chunk")
@@ -167,6 +169,19 @@ func run(ctx context.Context, cfg *dl.Config, urls []string) int {
 	if cfg.Output != "" && len(urls) > 1 {
 		fmt.Fprintln(os.Stderr, "dget: --output requires exactly one URL")
 		return 2
+	}
+	if cfg.Probe {
+		failed := 0
+		for _, u := range urls {
+			if err := dl.Probe(ctx, cfg, u); err != nil {
+				fmt.Fprintf(os.Stderr, "dget: %v\n", err)
+				failed++
+			}
+		}
+		if failed > 0 {
+			return 1
+		}
+		return 0
 	}
 	failed := 0
 	for _, u := range urls {

@@ -111,6 +111,48 @@ func finishProbe(resp *http.Response) (*probeResult, error) {
 	return pr, nil
 }
 
+// Probe reports what a download of rawURL would look like
+func Probe(ctx context.Context, cfg *Config, rawURL string) error {
+	client := newHTTPClient(cfg, 4)
+	defer client.CloseIdleConnections()
+
+	pr, err := probe(ctx, client, rawURL)
+	if err != nil {
+		return fmt.Errorf("%s: %w", rawURL, err)
+	}
+	name, err := resolveName(cfg.Output, pr.filename, rawURL)
+	if err != nil {
+		return err
+	}
+
+	final := pr.finalURL
+	if final == "" {
+		final = rawURL
+	}
+	fmt.Printf("%-11s%s\n", "url:", final)
+	fmt.Printf("%-11s%s\n", "name:", name)
+	if pr.size >= 0 {
+		fmt.Printf("%-11s%s\n", "size:", humanBytes(float64(pr.size)))
+	} else {
+		fmt.Printf("%-11s%s\n", "size:", "unknown")
+	}
+	if pr.ranges {
+		fmt.Println("ranges:     yes (parallel + resume)")
+	} else {
+		fmt.Println("ranges:     no (single stream, no resume)")
+	}
+	if pr.etag != "" {
+		fmt.Printf("%-11s%s\n", "etag:", pr.etag)
+	}
+	if pr.lastMod != "" {
+		fmt.Printf("%-11s%s\n", "modified:", pr.lastMod)
+	}
+	if pr.etag == "" && pr.lastMod == "" {
+		fmt.Println("validators: none (resume would start over)")
+	}
+	return nil
+}
+
 // "bytes 0-0/12345" -> 12345. -1 when unknown.
 func parseRangeTotal(v string) int64 {
 	i := strings.LastIndex(v, "/")
