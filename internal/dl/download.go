@@ -269,11 +269,7 @@ func Download(ctx context.Context, cfg *Config, rawURL string) error {
 
 	switch {
 	case pr.size == 0:
-		f, err := os.OpenFile(name, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
-		if err != nil {
-			return err
-		}
-		if err := f.Close(); err != nil {
+		if err := finalizeEmpty(cfg, name, partPath); err != nil {
 			return err
 		}
 		cfg.infof("created empty file %s", name)
@@ -283,6 +279,30 @@ func Download(ctx context.Context, cfg *Config, rawURL string) error {
 	default:
 		return downloadStream(ctx, cfg, client, rawURL, name, partPath, pr)
 	}
+}
+
+// empty file, same path as everything else: temp file, checksum, rename.
+func finalizeEmpty(cfg *Config, name, partPath string) error {
+	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		os.Remove(partPath)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(partPath)
+		return err
+	}
+	if cfg.SHA256 != "" {
+		if err := verifySHA256(partPath, cfg.SHA256); err != nil {
+			os.Remove(partPath)
+			return err
+		}
+	}
+	return os.Rename(partPath, name)
 }
 
 // can we trust the saved progress? url, validators and size must all
