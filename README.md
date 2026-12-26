@@ -45,10 +45,19 @@ exit: 0 ok · 1 failed · 2 bad args · 130 interrupted (resume works)
 ## Build
 
 ```sh
-make          # ./dget, ~6mb static
+make          # ./dget, ~6mb static, version stamped from git
 make test
 make install  # /usr/local/bin
 ```
+
+on arch, the PKGBUILD does the same thing:
+
+```sh
+makepkg -si                        # build + install in one go
+sudo pacman -U dget-*.pkg.tar.zst  # or install a built package
+```
+
+or just grab the `dget` binary from the releases page, no build needed.
 
 ## Layout
 
