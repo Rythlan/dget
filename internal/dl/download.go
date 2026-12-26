@@ -628,7 +628,7 @@ func fetchSegmentLoop(runCtx context.Context, cfg *Config, client *http.Client, 
 		if err := runCtx.Err(); err != nil {
 			return err
 		}
-		err := fetchSegmentOnce(runCtx, cfg, client, rawURL, seg, f, total, wd, lim, active)
+		err := fetchSegmentOnce(runCtx, client, rawURL, seg, f, total, wd, lim, active)
 		if err == nil {
 			seg.written.Store(seg.End - seg.Start + 1)
 			seg.done.Store(true)
@@ -654,7 +654,7 @@ func fetchSegmentLoop(runCtx context.Context, cfg *Config, client *http.Client, 
 	}
 }
 
-func fetchSegmentOnce(runCtx context.Context, cfg *Config, client *http.Client, rawURL string, seg *segment, f *os.File, total *atomic.Int64, wd *watchdog, lim *limiter, active *atomic.Int64) error {
+func fetchSegmentOnce(runCtx context.Context, client *http.Client, rawURL string, seg *segment, f *os.File, total *atomic.Int64, wd *watchdog, lim *limiter, active *atomic.Int64) error {
 	off := seg.Start + seg.written.Load()
 	if off > seg.End {
 		return nil
