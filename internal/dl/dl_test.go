@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -310,7 +311,7 @@ func TestParseSize(t *testing.T) {
 			t.Errorf("ParseSize(%q) = %d, %v; want %d", in, got, err, want)
 		}
 	}
-	for _, bad := range []string{"abc", "-1", "1X", "1.5M", "M"} {
+	for _, bad := range []string{"abc", "-1", "1X", "1.5M", "M", "8388608T", "16777216T"} {
 		if _, err := ParseSize(bad); err == nil {
 			t.Errorf("ParseSize(%q) should fail", bad)
 		}
@@ -435,5 +436,235 @@ func TestExistingFileGuard(t *testing.T) {
 	err := Download(ctx, cfg, srv.URL+"/exists.bin")
 	if err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("expected already-exists error, got %v", err)
+	}
+}
+
+// fake a dead previous run: partial file + state on disk.
+func plantState(t *testing.T, out, url string, size int64, content []byte) {
+	t.Helper()
+	partPath := out + ".part"
+	f, err := os.Create(partPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(size); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(content); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	chunk := planChunk(size, testConfig())
+	st := fileState{
+		Version: stateVersion,
+		URL:     url,
+		Size:    size,
+		Chunk:   chunk,
+	}
+	for _, s := range planSegments(size, chunk) {
+		st.Segs = append(st.Segs, segJSON{Start: s.Start, End: s.End, Written: s.End - s.Start + 1, Done: true})
+	}
+	b, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(partPath+".json", b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestResumeDifferentURL(t *testing.T) {
+	noProxyEnv(t)
+	dataA := testData(2 << 20)
+	dataB := testData(2 << 20) // same size, different bytes
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data := dataB
+		if r.URL.Path == "/a.bin" {
+			data = dataA
+		}
+		http.ServeContent(w, r, "f", time.Time{}, bytes.NewReader(data))
+	}))
+	defer srv.Close()
+
+	t.Chdir(t.TempDir())
+	size := int64(len(dataB))
+	// state left behind by an interrupted download of /a.bin
+	plantState(t, "out.bin", srv.URL+"/a.bin", size, dataA)
+
+	cfg := testConfig()
+	cfg.Output = "out.bin"
+	runDownload(t, cfg, srv.URL+"/b.bin")
+
+	got, err := os.ReadFile("out.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, dataB) {
+		t.Fatal("state from a different url was trusted")
+	}
+}
+
+func TestResumeNoValidators(t *testing.T) {
+	noProxyEnv(t)
+	data := testData(2 << 20)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "f", time.Time{}, bytes.NewReader(data))
+	}))
+	defer srv.Close()
+
+	t.Chdir(t.TempDir())
+	size := int64(len(data))
+	// same url, but no etag/last-modified and the partial bytes are
+	// garbage — nothing proves they match, so they must be discarded.
+	garbage := bytes.Repeat([]byte{0xFF}, int(size))
+	plantState(t, "out.bin", srv.URL+"/f.bin", size, garbage)
+
+	cfg := testConfig()
+	cfg.Output = "out.bin"
+	runDownload(t, cfg, srv.URL+"/f.bin")
+
+	got, err := os.ReadFile("out.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, data) {
+		t.Fatal("unverifiable partial data was trusted")
+	}
+}
+
+func TestAcceptRangesLies(t *testing.T) {
+	noProxyEnv(t)
+	data := testData(1 << 20)
+	// advertises Accept-Ranges but answers everything with 200.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Write(data)
+	}))
+	defer srv.Close()
+
+	t.Chdir(t.TempDir())
+	cfg := testConfig()
+	runDownload(t, cfg, srv.URL+"/liar.bin")
+
+	got, err := os.ReadFile("liar.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, data) {
+		t.Fatal("content mismatch")
+	}
+}
+
+func TestBadContentRange(t *testing.T) {
+	noProxyEnv(t)
+	data := testData(4096)
+	cases := map[string]string{
+		"missing":    "",
+		"garbage":    "banana",
+		"wrongrange": "bytes 4095-4095/4096",
+	}
+	for name, cr := range cases {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Range") == "bytes=0-0" {
+					http.ServeContent(w, r, "f", time.Time{}, bytes.NewReader(data)) // keep the probe happy
+					return
+				}
+				if cr != "" {
+					w.Header().Set("Content-Range", cr)
+				}
+				w.WriteHeader(http.StatusPartialContent)
+				w.Write(data[:64])
+			}))
+			defer srv.Close()
+
+			t.Chdir(t.TempDir())
+			cfg := testConfig()
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			err := Download(ctx, cfg, srv.URL+"/f.bin")
+			if err == nil || !strings.Contains(strings.ToLower(err.Error()), "range") {
+				t.Fatalf("expected content-range error, got %v", err)
+			}
+			if _, err := os.Stat("f.bin"); !os.IsNotExist(err) {
+				t.Error("final file must not exist")
+			}
+		})
+	}
+}
+
+func TestEmptyFileChecksum(t *testing.T) {
+	noProxyEnv(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 200 with an empty body
+	}))
+	defer srv.Close()
+
+	t.Run("wrong checksum", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		cfg := testConfig()
+		cfg.SHA256 = strings.Repeat("de", 32)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		err := Download(ctx, cfg, srv.URL+"/empty.bin")
+		if err == nil || !strings.Contains(err.Error(), "mismatch") {
+			t.Fatalf("expected sha256 mismatch, got %v", err)
+		}
+		if _, err := os.Stat("empty.bin"); !os.IsNotExist(err) {
+			t.Error("final file must not exist")
+		}
+	})
+
+	t.Run("correct checksum", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		cfg := testConfig()
+		cfg.SHA256 = sha256hex(nil)
+		runDownload(t, cfg, srv.URL+"/empty.bin")
+		fi, err := os.Stat("empty.bin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Size() != 0 {
+			t.Errorf("expected empty file, got %d bytes", fi.Size())
+		}
+	})
+}
+
+func TestStreamRetry(t *testing.T) {
+	noProxyEnv(t)
+	data := testData(1 << 20)
+	var attempts atomic.Int32
+	// no range support; the download request drops the connection twice.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") != "" {
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+			w.Write(data) // probe: honest 200
+			return
+		}
+		n := attempts.Add(1)
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		w.WriteHeader(200)
+		w.Write(data[:len(data)/2])
+		if n < 3 {
+			return // short body: server hangs up
+		}
+		w.Write(data[len(data)/2:])
+	}))
+	defer srv.Close()
+
+	t.Chdir(t.TempDir())
+	cfg := testConfig()
+	runDownload(t, cfg, srv.URL+"/flaky.bin")
+
+	got, err := os.ReadFile("flaky.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, data) {
+		t.Fatal("content mismatch after retries")
+	}
+	if attempts.Load() != 3 {
+		t.Errorf("expected 3 attempts, got %d", attempts.Load())
 	}
 }
