@@ -35,6 +35,7 @@ exit: 0 ok · 1 failed · 2 bad args · 130 interrupted (resume works)
 - resume checks url + size + etag/last-modified. server swapped the file,
   url changed, or no validators at all? starts over.
 - servers that ignore ranges or send garbage content-range get rejected.
+- downloads that don't fit on disk are refused; disk nearly full → warning.
 - bad sha256 → partial file deleted, not kept. (empty files checked too)
 - the real name only appears via atomic rename. half-written files never
   become the final file.

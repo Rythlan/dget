@@ -267,6 +267,10 @@ func Download(ctx context.Context, cfg *Config, rawURL string) error {
 		os.Remove(statePath)
 	}
 
+	if err := checkDisk(cfg, filepath.Dir(name), name, partPath, pr.size); err != nil {
+		return err
+	}
+
 	switch {
 	case pr.size == 0:
 		if err := finalizeEmpty(cfg, name, partPath); err != nil {

@@ -668,3 +668,43 @@ func TestStreamRetry(t *testing.T) {
 		t.Errorf("expected 3 attempts, got %d", attempts.Load())
 	}
 }
+
+func TestDiskFree(t *testing.T) {
+	avail, total, err := diskFree(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if avail <= 0 || total <= 0 || avail > total {
+		t.Errorf("weird statfs result: avail=%d total=%d", avail, total)
+	}
+}
+
+func TestSpaceCheck(t *testing.T) {
+	mb := int64(1) << 20
+	gb := 1024 * mb
+	size10 := 10 * gb
+	cases := []struct {
+		name           string
+		avail, total   int64
+		size, havePart int64
+		wantNeed       int64
+		wantRefuse     bool
+		wantWarn       bool
+	}{
+		{"plenty of room", 100 * gb, 1000 * gb, size10, 0, size10, false, false},
+		{"doesn't fit", gb, 1000 * gb, size10, 0, size10, true, false},
+		{"fits but leaves little", 11 * gb, 1000 * gb, size10, 0, size10, false, true},
+		{"resume, part already there", 512 * mb, 1000 * gb, size10, size10, 0, false, false},
+		{"small disk, tight after", 600 * mb, 20 * gb, 500 * mb, 0, 500 * mb, false, true},
+		{"no headroom left on big file", 10*gb + 32*mb, 1000 * gb, size10, 0, size10, true, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			need, refuse, warn := spaceCheck(c.avail, c.total, c.size, c.havePart)
+			if need != c.wantNeed || refuse != c.wantRefuse || warn != c.wantWarn {
+				t.Errorf("spaceCheck = need %d, refuse %v, warn %v; want %d, %v, %v",
+					need, refuse, warn, c.wantNeed, c.wantRefuse, c.wantWarn)
+			}
+		})
+	}
+}

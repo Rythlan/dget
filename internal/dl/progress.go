@@ -11,11 +11,12 @@ import (
 )
 
 const (
-	colorReset = "\x1b[0m"
-	colorDim   = "\x1b[90m"
-	colorGreen = "\x1b[32m"
-	colorCyan  = "\x1b[36m"
-	colorBold  = "\x1b[1m"
+	colorReset  = "\x1b[0m"
+	colorDim    = "\x1b[90m"
+	colorGreen  = "\x1b[32m"
+	colorYellow = "\x1b[33m"
+	colorCyan   = "\x1b[36m"
+	colorBold   = "\x1b[1m"
 )
 
 // the live one-line status. ~10fps on a tty, plain lines when piped.
