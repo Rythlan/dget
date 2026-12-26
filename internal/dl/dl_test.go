@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -724,5 +725,165 @@ func TestProbe(t *testing.T) {
 	defer srv404.Close()
 	if err := Probe(ctx, testConfig(), srv404.URL+"/nope"); err == nil {
 		t.Fatal("expected error for 404")
+	}
+}
+
+var ansiRe = regexp.MustCompile("\x1b\\[[0-9;]*m")
+
+func stripANSI(s string) string { return ansiRe.ReplaceAllString(s, "") }
+
+func TestCells(t *testing.T) {
+	cases := []struct {
+		s    string
+		want int
+	}{
+		{"", 0},
+		{"hello", 5},
+		{"日本", 4},
+		{"a日b", 4},
+		{"😀", 2},
+		{"각", 2},
+		{"ＡＢ", 4}, // fullwidth forms
+	}
+	for _, c := range cases {
+		if got := cells(c.s); got != c.want {
+			t.Errorf("cells(%q) = %d, want %d", c.s, got, c.want)
+		}
+	}
+}
+
+func TestTruncCells(t *testing.T) {
+	cases := []struct {
+		s    string
+		max  int
+		want string
+	}{
+		{"abc", 10, "abc"},
+		{"abc", 3, "abc"},
+		{"abcdef", 4, "abc…"},
+		{"日本語", 5, "日本…"},
+		{"日本語", 4, "日…"},
+		{"xy", 1, "…"},
+		{"x", 1, "x"},
+		{"", 5, ""},
+		{"ab", 0, ""},
+	}
+	for _, c := range cases {
+		if got := truncCells(c.s, c.max); got != c.want {
+			t.Errorf("truncCells(%q, %d) = %q, want %q", c.s, c.max, got, c.want)
+		}
+	}
+}
+
+func TestTruncMid(t *testing.T) {
+	if got := truncMid("hello", 10); got != "hello" {
+		t.Errorf("short name should pass through: %q", got)
+	}
+	if got, want := truncMid("abcdefghij", 7), "abcd…ij"; got != want {
+		t.Errorf("truncMid = %q, want %q", got, want)
+	}
+	// wide runes are never split, head and tail both survive.
+	if got, want := truncMid("日本語テスト", 7), "日本…ト"; got != want {
+		t.Errorf("truncMid = %q, want %q", got, want)
+	}
+	// property: result always fits, head/tail preserved.
+	names := []string{
+		"a-very-long-filename-that-keeps-going-and-going.tar.gz",
+		"日本語のファイル名、とても長いです.tar.gz",
+		"😀emoji-name.tar.gz",
+	}
+	for _, n := range names {
+		for max := 1; max <= 30; max++ {
+			got := truncMid(n, max)
+			if cells(got) > max && max >= 2 {
+				t.Errorf("truncMid(%q, %d) = %q exceeds %d cells", n, max, got, max)
+			}
+		}
+	}
+}
+
+func TestBuildWidthFits(t *testing.T) {
+	var done, active atomic.Int64
+	names := []string{
+		"f.bin",
+		"a-very-long-filename-that-keeps-going-and-going.tar.gz",
+		"日本語のファイル名、とても長いです.tar.gz",
+		"😀emoji-name.tar.gz",
+		"",
+	}
+	states := []struct {
+		total, dn int64
+		speed     float64
+		act       int64
+	}{
+		{1 << 30, 1 << 28, 5 << 20, 4},
+		{1 << 30, 0, 0, 0},
+		{1 << 30, 1 << 30, 5 << 20, 1}, // finished: no eta
+		{-1, 1 << 20, 1 << 20, 8},      // unknown size
+		{-1, 0, 0, 0},
+	}
+	for _, name := range names {
+		for _, st := range states {
+			for _, color := range []bool{false, true} {
+				done.Store(st.dn)
+				active.Store(st.act)
+				p := &progressUI{name: name, total: st.total, done: &done, active: &active, color: color}
+				for w := 40; w <= 200; w++ {
+					got := p.buildWidth(st.dn, st.speed, w)
+					if n := cells(stripANSI(got)); n > w {
+						t.Fatalf("w=%d name=%q total=%d color=%v: line is %d cells: %q",
+							w, name, st.total, color, n, got)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestBuildWidthWide(t *testing.T) {
+	var done, active atomic.Int64
+	done.Store(256 << 20)
+	active.Store(4)
+	p := &progressUI{name: "big.iso", total: 1 << 30, done: &done, active: &active}
+	got := p.buildWidth(done.Load(), 5<<20, 200)
+	for _, want := range []string{"big.iso", "█", "░", "25.0%", "256MB/1.00GB", "eta", "/s", "x4"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("line missing %q: %q", want, got)
+		}
+	}
+}
+
+func TestBuildWidthNarrowDrops(t *testing.T) {
+	var done, active atomic.Int64
+	done.Store(1 << 28)
+	active.Store(8)
+	p := &progressUI{name: "a-very-long-filename-that-keeps-going.tar.gz", total: 1 << 30, done: &done, active: &active}
+	got := p.buildWidth(done.Load(), 5<<20, 50)
+	for _, gone := range []string{"x8", "eta", "/s"} {
+		if strings.Contains(got, gone) {
+			t.Errorf("%q should be dropped at w=50: %q", gone, got)
+		}
+	}
+	if !strings.Contains(got, "a-very") {
+		t.Errorf("name head should survive: %q", got)
+	}
+	if !strings.Contains(got, "█") {
+		t.Errorf("bar should survive: %q", got)
+	}
+}
+
+func TestBuildWidthUnknownTotal(t *testing.T) {
+	var done, active atomic.Int64
+	done.Store(1 << 20)
+	active.Store(4)
+	p := &progressUI{name: "f.bin", total: -1, done: &done, active: &active}
+	got := p.buildWidth(done.Load(), 1<<20, 80)
+	if strings.Contains(got, "█") || strings.Contains(got, "%") {
+		t.Errorf("unknown total should have no bar or pct: %q", got)
+	}
+	for _, want := range []string{"f.bin", "1.00MB", "/s", "x4"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q: %q", want, got)
+		}
 	}
 }
