@@ -1,5 +1,5 @@
 // Package dl is the download engine: probe, split, fetch, resume, verify.
-// The CLI (flags, signals) lives in cmd/dget.
+// The CLI (flags, signals) lives in cmd/dwget.
 package dl
 
 import (
@@ -39,7 +39,7 @@ func (cfg *Config) infof(format string, a ...any) {
 	if cfg.Quiet {
 		return
 	}
-	prefix := "dget:"
+	prefix := "dwget:"
 	if cfg.Color {
 		prefix = colorDim + prefix + colorReset
 	}

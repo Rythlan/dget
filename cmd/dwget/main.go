@@ -10,20 +10,20 @@ import (
 	"syscall"
 	"time"
 
-	"dget/internal/dl"
+	"github.com/Rythlan/dwget/internal/dl"
 )
 
-const usageText = `dget — a fast, resumable, parallel downloader
+const usageText = `dwget — a fast, resumable, parallel downloader
 
 usage:
-  dget [flags] <url>...
+  dwget [flags] <url>...
 
 examples:
-  dget https://example.com/archive.tar.zst
-  dget -x 8 -k 4M https://huggingface.co/org/repo/resolve/main/model.gguf
-  dget --auto https://example.com/big.iso
-  dget -o model.gguf --sha256 <hex> https://cdn.example.com/model.gguf
-  dget --limit 5M https://example.com/big.iso
+  dwget https://example.com/archive.tar.zst
+  dwget -x 8 -k 4M https://huggingface.co/org/repo/resolve/main/model.gguf
+  dwget --auto https://example.com/big.iso
+  dwget -o model.gguf --sha256 <hex> https://cdn.example.com/model.gguf
+  dwget --limit 5M https://example.com/big.iso
 
 flags:
   -x, -s, --connections N   parallel connections per file (1-16, default 4)
@@ -81,7 +81,7 @@ func parseArgs() (*dl.Config, []string, int) {
 	var chunkStr, limitStr string
 	var noColor bool
 
-	fs := flag.NewFlagSet("dget", flag.ContinueOnError)
+	fs := flag.NewFlagSet("dwget", flag.ContinueOnError)
 	fs.Usage = func() { fmt.Fprint(fs.Output(), usageText) }
 
 	fs.IntVar(&cfg.Conns, "x", 4, "max connections per file")
@@ -119,7 +119,7 @@ func parseArgs() (*dl.Config, []string, int) {
 		return nil, nil, 2
 	}
 	if *showVersion || *showVersionShort {
-		fmt.Printf("dget %s\n", dl.Version)
+		fmt.Printf("dwget %s\n", dl.Version)
 		return nil, nil, 0
 	}
 
@@ -131,14 +131,14 @@ func parseArgs() (*dl.Config, []string, int) {
 
 	n, err := dl.ParseSize(chunkStr)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "dget:", err)
+		fmt.Fprintln(os.Stderr, "dwget:", err)
 		return nil, nil, 2
 	}
 	cfg.MinChunk = n
 
 	n, err = dl.ParseSize(limitStr)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "dget:", err)
+		fmt.Fprintln(os.Stderr, "dwget:", err)
 		return nil, nil, 2
 	}
 	cfg.Limit = n
@@ -148,17 +148,17 @@ func parseArgs() (*dl.Config, []string, int) {
 	}
 	if cfg.Conns > dl.MaxConnections {
 		cfg.Conns = dl.MaxConnections
-		fmt.Fprintln(os.Stderr, "dget: connections capped at 16")
+		fmt.Fprintln(os.Stderr, "dwget: connections capped at 16")
 	}
 	if cfg.Retries < 0 {
 		cfg.Retries = 0
 	}
 	if cfg.HeaderTimeout <= 0 {
-		fmt.Fprintln(os.Stderr, "dget: --timeout must be positive")
+		fmt.Fprintln(os.Stderr, "dwget: --timeout must be positive")
 		return nil, nil, 2
 	}
 	if cfg.Stall <= 0 {
-		fmt.Fprintln(os.Stderr, "dget: --stall must be positive")
+		fmt.Fprintln(os.Stderr, "dwget: --stall must be positive")
 		return nil, nil, 2
 	}
 	cfg.Color = !noColor && os.Getenv("NO_COLOR") == "" && dl.IsTTY(os.Stdout)
@@ -167,14 +167,14 @@ func parseArgs() (*dl.Config, []string, int) {
 
 func run(ctx context.Context, cfg *dl.Config, urls []string) int {
 	if cfg.Output != "" && len(urls) > 1 {
-		fmt.Fprintln(os.Stderr, "dget: --output requires exactly one URL")
+		fmt.Fprintln(os.Stderr, "dwget: --output requires exactly one URL")
 		return 2
 	}
 	if cfg.Probe {
 		failed := 0
 		for _, u := range urls {
 			if err := dl.Probe(ctx, cfg, u); err != nil {
-				fmt.Fprintf(os.Stderr, "dget: %v\n", err)
+				fmt.Fprintf(os.Stderr, "dwget: %v\n", err)
 				failed++
 			}
 		}
@@ -190,10 +190,10 @@ func run(ctx context.Context, cfg *dl.Config, urls []string) int {
 			continue
 		}
 		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
-			fmt.Fprintln(os.Stderr, "dget: interrupted — progress saved; run the same command to resume")
+			fmt.Fprintln(os.Stderr, "dwget: interrupted — progress saved; run the same command to resume")
 			return 130
 		}
-		fmt.Fprintf(os.Stderr, "dget: %v\n", err)
+		fmt.Fprintf(os.Stderr, "dwget: %v\n", err)
 		failed++
 	}
 	if failed > 0 {

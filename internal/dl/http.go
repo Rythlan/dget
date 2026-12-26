@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-func userAgent() string { return "dget/" + Version }
+func userAgent() string { return "dwget/" + Version }
 
 // transport tuned for bulk downloads: http/2, conn reuse, no gzip (raw
 // bytes, less CPU). TLS verified unless --insecure.

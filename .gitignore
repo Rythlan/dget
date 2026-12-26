@@ -1,4 +1,4 @@
-/dget
+/dwget
 *.part
 *.part.json
 *.part.json.tmp
