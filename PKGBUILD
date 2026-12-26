@@ -1,6 +1,6 @@
 # Maintainer: Rythlan
 pkgname=dwget
-pkgver=1.1.0
+pkgver=1.2.0
 pkgrel=1
 pkgdesc="small parallel resumable downloader"
 arch=('x86_64')
