@@ -8,8 +8,7 @@ import (
 	"time"
 )
 
-// version shown by --version, also in the User-Agent header.
-var Version = "1.0.0"
+var Version = "dev"
 
 // hard cap on parallel connections.
 const MaxConnections = 16

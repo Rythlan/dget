@@ -1,12 +1,14 @@
 BIN     := dget
 PREFIX  ?= /usr/local
 
+VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+
 .PHONY: all build test race vet fmt clean install uninstall
 
 all: build
 
 build:
-	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o $(BIN) ./cmd/dget
+	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X dget/internal/dl.Version=$(VERSION)" -o $(BIN) ./cmd/dget
 
 test:
 	go test -count=1 ./...
