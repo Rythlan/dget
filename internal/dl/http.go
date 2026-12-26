@@ -94,13 +94,12 @@ func probe(ctx context.Context, client *http.Client, rawURL string) (*probeResul
 func finishProbe(resp *http.Response) (*probeResult, error) {
 	defer resp.Body.Close()
 	pr := &probeResult{size: -1}
+	// only a 206 proves range support; Accept-Ranges alone can lie.
 	if resp.StatusCode == http.StatusPartialContent {
 		pr.size = parseRangeTotal(resp.Header.Get("Content-Range"))
 		pr.ranges = pr.size >= 0
 	} else {
 		pr.size = resp.ContentLength
-		ar := strings.ToLower(resp.Header.Get("Accept-Ranges"))
-		pr.ranges = strings.Contains(ar, "bytes") && pr.size >= 0
 	}
 	pr.etag = resp.Header.Get("ETag")
 	pr.lastMod = resp.Header.Get("Last-Modified")

@@ -683,14 +683,16 @@ func fetchSegmentOnce(runCtx context.Context, cfg *Config, client *http.Client, 
 	bp := bufPool.Get().(*[]byte)
 	defer bufPool.Put(bp)
 
-	// don't fully trust the server: cap the body at what we asked for
-	// and check the Content-Range start.
+	// don't fully trust the server: check the content-range, cap the body.
 	want := seg.End - off + 1
 	var body io.Reader = io.LimitReader(resp.Body, want)
-	if cr := resp.Header.Get("Content-Range"); cr != "" {
-		if start, ok := parseContentRangeStart(cr); ok && start != off {
-			return fatal(fmt.Errorf("server returned wrong range (%s), wanted bytes=%d-%d", cr, off, seg.End))
-		}
+	cr := resp.Header.Get("Content-Range")
+	start, end, ok := parseContentRange(cr)
+	if !ok {
+		return fatal(fmt.Errorf("bad Content-Range %q", cr))
+	}
+	if start != off || end != seg.End {
+		return fatal(fmt.Errorf("server returned wrong range (%s), wanted bytes=%d-%d", cr, off, seg.End))
 	}
 
 	w := &segWriter{ctx: actx, f: f, seg: seg, pos: off, total: total, wd: wd, lim: lim}
@@ -707,18 +709,23 @@ func fetchSegmentOnce(runCtx context.Context, cfg *Config, client *http.Client, 
 	return nil
 }
 
-// "bytes 100-199/200" -> 100.
-func parseContentRangeStart(v string) (int64, bool) {
+// "bytes 100-199/200" -> 100, 199, true.
+func parseContentRange(v string) (start, end int64, ok bool) {
 	v = strings.TrimPrefix(strings.TrimSpace(v), "bytes ")
 	dash := strings.Index(v, "-")
-	if dash <= 0 {
-		return 0, false
+	slash := strings.Index(v, "/")
+	if dash <= 0 || slash < dash {
+		return 0, 0, false
 	}
-	n, err := strconv.ParseInt(v[:dash], 10, 64)
+	s, err := strconv.ParseInt(v[:dash], 10, 64)
 	if err != nil {
-		return 0, false
+		return 0, 0, false
 	}
-	return n, true
+	e, err := strconv.ParseInt(v[dash+1:slash], 10, 64)
+	if err != nil {
+		return 0, 0, false
+	}
+	return s, e, true
 }
 
 // no range support? one plain GET into the .part file. no resume.
