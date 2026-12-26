@@ -9,7 +9,7 @@ hobby project. tested on linux only.
 ✔ model.gguf  16.9GB in 16s (1.05MB/s)  sha256 ok
 ```
 
-## use
+## Use
 
 ```sh
 dget https://example.com/big.iso   # name comes from the url
@@ -19,23 +19,27 @@ dget --limit 5M URL                # be nice to your neighbors
 dget --sha256 <hex> URL            # verify at the end
 dget -o out.bin URL                # name it yourself
 dget -d ~/dl URL                   # save into a folder
-dget url1 url2                     # several at once
+dget url1 url2                     # one after another, not parallel
 ```
 
-ctrl-c stops it, run the same command again, it resumes.
+ctrl-c stops it, run the same command again, it resumes. fine print:
+resume needs range support and an etag/last-modified from the server.
+no ranges = single connection, and retries there restart from zero.
 `dget -h` for the rest.
 
 exit: 0 ok · 1 failed · 2 bad args · 130 interrupted (resume works)
 
-## safety
+## Safety
 
 - tls on. never downgrades https to http.
-- resume checks size + etag. server swapped the file? starts over.
-- bad sha256 → partial file deleted, not kept.
+- resume checks url + size + etag/last-modified. server swapped the file,
+  url changed, or no validators at all? starts over.
+- servers that ignore ranges or send garbage content-range get rejected.
+- bad sha256 → partial file deleted, not kept. (empty files checked too)
 - the real name only appears via atomic rename. half-written files never
   become the final file.
 
-## build
+## Build
 
 ```sh
 make          # ./dget, ~6mb static
@@ -43,7 +47,7 @@ make test
 make install  # /usr/local/bin
 ```
 
-## layout
+## Layout
 
 ```
 cmd/dget      flags + signals
