@@ -285,15 +285,28 @@ func Download(ctx context.Context, cfg *Config, rawURL string) error {
 	}
 }
 
-// can we trust the saved progress? checks size, validators and disk.
-func stateMatches(st *fileState, pr *probeResult, partPath string) bool {
+// can we trust the saved progress? url, validators and size must all
+// match. no validator anywhere = no proof, start over.
+func stateMatches(st *fileState, pr *probeResult, rawURL, partPath string) bool {
+	if st.URL != "" && st.URL != rawURL {
+		return false
+	}
+	if st.FinalURL != "" && pr.finalURL != "" && st.FinalURL != pr.finalURL {
+		return false
+	}
 	if st.Size != pr.size {
 		return false
 	}
-	if pr.etag != "" && st.ETag != pr.etag {
-		return false
-	}
-	if pr.lastMod != "" && st.LastModified != "" && pr.lastMod != st.LastModified {
+	switch {
+	case pr.etag != "" || st.ETag != "":
+		if pr.etag != st.ETag {
+			return false
+		}
+	case pr.lastMod != "" || st.LastModified != "":
+		if pr.lastMod != st.LastModified {
+			return false
+		}
+	default:
 		return false
 	}
 	fi, err := os.Stat(partPath)
@@ -310,7 +323,7 @@ func downloadSegmented(ctx context.Context, cfg *Config, client *http.Client, ra
 	)
 
 	if cfg.Resume && !cfg.Fresh {
-		if st := loadState(statePath); st != nil && st.Version == stateVersion && stateMatches(st, pr, partPath) {
+		if st := loadState(statePath); st != nil && st.Version == stateVersion && stateMatches(st, pr, rawURL, partPath) {
 			if s, err := restoreSegments(st.Segs, pr.size); err == nil {
 				meta = *st
 				segs = s
