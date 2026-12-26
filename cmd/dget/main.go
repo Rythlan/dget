@@ -151,6 +151,14 @@ func parseArgs() (*dl.Config, []string, int) {
 	if cfg.Retries < 0 {
 		cfg.Retries = 0
 	}
+	if cfg.HeaderTimeout <= 0 {
+		fmt.Fprintln(os.Stderr, "dget: --timeout must be positive")
+		return nil, nil, 2
+	}
+	if cfg.Stall <= 0 {
+		fmt.Fprintln(os.Stderr, "dget: --stall must be positive")
+		return nil, nil, 2
+	}
 	cfg.Color = !noColor && os.Getenv("NO_COLOR") == "" && dl.IsTTY(os.Stdout)
 	return cfg, urls, 0
 }

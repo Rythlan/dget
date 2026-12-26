@@ -424,9 +424,12 @@ func runSegmented(ctx context.Context, cfg *Config, client *http.Client, rawURL,
 
 	// save state every 2s and after each segment; Ctrl-C loses almost nothing.
 	var saveMu sync.Mutex
+	var saveWarned atomic.Bool
 	save := func() {
 		saveMu.Lock()
-		_ = saveState(statePath, meta.snapshot(segs))
+		if err := saveState(statePath, meta.snapshot(segs)); err != nil && saveWarned.CompareAndSwap(false, true) {
+			cfg.infof("warning: resume state not saved: %v", err)
+		}
 		saveMu.Unlock()
 	}
 	stopSave := make(chan struct{})
